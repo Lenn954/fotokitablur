@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Peace Tracker - Web Version</title>
+    <!-- Load MediaPipe dari CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #1e1e1e;
+            color: white;
+            text-align: center;
+            margin: 0;
+            padding: 20px;
+        }
+        .container { max-width: 800px; margin: 0 auto; }
+        h1 { color: #00ffcc; }
+        .instruksi {
+            background-color: #2d2d2d;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+        }
+        .video-container {
+            position: relative;
+            border: 4px solid #00ffcc;
+            border-radius: 12px;
+            overflow: hidden;
+            display: inline-block;
+            box-shadow: 0 0 20px rgba(0, 255, 204, 0.3);
+        }
+        /* Video asli disembunyikan, kita hanya tampilkan Canvas yang sudah diedit */
+        video { display: none; }
+        canvas { display: block; width: 100%; max-width: 640px; height: auto; }
+        #status { margin-top: 10px; font-weight: bold; color: #ff69b4; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>✌️ Peace Blur Tracker</h1>
+        <p class="instruksi">
+            <strong>1 Tangan Peace</strong> = Tangan diblur.<br>
+            <strong>2 Tangan Peace</strong> = Wajah (area di antara tangan) diblur.
+        </p>
+        
+        <div class="video-container">
+            <video id="input_video" autoplay playsinline></video>
+            <canvas id="output_canvas" width="640" height="480"></canvas>
+        </div>
+        <div id="status">Loading kamera & AI...</div>
+    </div>
+
+    <script>
+        const videoElement = document.getElementById('input_video');
+        const canvasElement = document.getElementById('output_canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const statusText = document.getElementById('status');
+
+        // Setup MediaPipe Hands
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+        hands.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+
+        // Fungsi Blur Area
+        function drawBlur(x, y, w, h) {
+            canvasCtx.save();
+            canvasCtx.filter = 'blur(25px)';
+            canvasCtx.drawImage(canvasElement, x, y, w, h, x, y, w, h);
+            canvasCtx.restore();
+        }
+
+        hands.onResults((results) => {
+            // Gambar frame video asli ke canvas
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            // Flip horizontal (seperti cermin)
+            canvasCtx.translate(canvasElement.width, 0);
+            canvasCtx.scale(-1, 1);
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+            let peace_hands = [];
+
+            if (results.multiHandLandmarks) {
+                for (const landmarks of results.multiHandLandmarks) {
+                    // Cek jari peace (Telunjuk & Tengah naik, Manis & Kelingking turun)
+                    const telunjuk_naik = landmarks[8].y < landmarks[6].y;
+                    const tengah_naik = landmarks[12].y < landmarks[10].y;
+                    const manis_turun = landmarks[16].y > landmarks[14].y;
+                    const kelingking_turun = landmarks[20].y > landmarks[18].y;
+
+                    if (telunjuk_naik && tengah_naik && manis_turun && kelingking_turun) {
+                        let x_min = canvasElement.width, y_min = canvasElement.height;
+                        let x_max = 0, y_max = 0;
+
+                        // Cari bounding box tangan
+                        for (const lm of landmarks) {
+                            const x = lm.x * canvasElement.width;
+                            const y = lm.y * canvasElement.height;
+                            x_min = Math.min(x_min, x);
+                            y_min = Math.min(y_min, y);
+                            x_max = Math.max(x_max, x);
+                            y_max = Math.max(y_max, y);
+                        }
+
+                        const cx = (x_min + x_max) / 2;
+                        const cy = (y_min + y_max) / 2;
+                        const pad = 40;
+
+                        peace_hands.push({
+                            x: Math.max(0, x_min - pad),
+                            y: Math.max(0, y_min - pad),
+                            w: Math.min(canvasElement.width, x_max + pad) - Math.max(0, x_min - pad),
+                            h: Math.min(canvasElement.height, y_max + pad) - Math.max(0, y_min - pad),
+                            cx: cx, cy: cy
+                        });
+                    }
+                }
+            }
+
+            canvasCtx.restore();
+            statusText.innerText = "Kamera Aktif! Coba pose ✌️";
+            statusText.style.color = "#00ffcc";
+
+            // Logika Blur
+            if (peace_hands.length === 1) {
+                const t = peace_hands[0];
+                drawBlur(canvasElement.width - t.x - t.w, t.y, t.w, t.h); // Dibalik karena mirror
+                statusText.innerText = "1 Peace Terdeteksi: Tangan Diblur!";
+                statusText.style.color = "#ff69b4";
+            } 
+            else if (peace_hands.length >= 2) {
+                const t1 = peace_hands[0];
+                const t2 = peace_hands[1];
+                
+                // Cari titik tengah (wajah)
+                const mid_x = (t1.cx + t2.cx) / 2;
+                const mid_y = (t1.cy + t2.cy) / 2;
+                const jarak = Math.hypot(t2.cx - t1.cx, t2.cy - t1.cy);
+                const radius = jarak * 0.6;
+
+                const x = Math.max(0, mid_x - radius);
+                const y = Math.max(0, mid_y - radius);
+                const w = radius * 2;
+                const h = radius * 2;
+
+                drawBlur(canvasElement.width - x - w, y, w, h); // Dibalik karena mirror
+                statusText.innerText = "2 Peace Terdeteksi: Wajah Diblur!";
+                statusText.style.color = "#ffff00";
+            }
+        });
+
+        // Nyalakan Kamera
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+        camera.start();
+    </script>
+</body>
+</html>
